@@ -1,0 +1,28 @@
+Copyright (c) 2026 STARK TECHNOLOGISE. Todos os direitos reservados.
+All rights reserved.
+
+Este repositório é público para visibilidade e avaliação da criação
+STARK TECHNOLOGISE (motor Roach e Stark AI Engine).
+
+Nenhuma licença de uso, cópia, modificação, distribuição, sublicenciamento
+ou venda é concedida por este repositório, exceto permissão expressa e
+prévia por escrito da STARK TECHNOLOGISE. Sem essa permissão, todos os
+direitos são reservados ao autor.
+
+Não inclui: binários de motores (llama.cpp), modelos ou pesos de terceiros.
+Componentes e modelos de terceiros permanecem sob suas respectivas
+licenças, indicadas pelos seus autores/projetos originais.
+
+---
+
+This repository is public for visibility and evaluation of the Stark
+Technologies creation (Roach runtime and Stark AI Engine).
+
+No license to use, copy, modify, distribute, sublicense, or sell copies is
+granted by this repository, except with the prior express written consent
+of STARK TECHNOLOGISE. Without such permission, all rights are reserved
+by the author.
+
+Not included: engine binaries (llama.cpp), third-party models or weights.
+Third-party components and models remain under their respective licenses,
+as indicated by their original authors/projects.

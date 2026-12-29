@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stark-roach"
+version = "1.0.0"
+description = "SDK cliente do runtime Roach (protocolo roach/1): local-first, com braco e-token e gateway HTTP. STARK TECHNOLOGISE — todos os direitos reservados."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+license = {text = "All rights reserved"}
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
