@@ -236,6 +236,10 @@ class RoachClient:
     def diagnose(self, repair: bool = False) -> dict:
         return self._call("DIAGNOSE", {"repair": bool(repair)})
 
+    def trainer(self, payload: dict) -> dict:
+        """Braco treinador do Roach (admin no gateway): validate/plan/create_job/list_jobs/run_job."""
+        return self._call("TRAIN", payload)
+
     def guardian_audit(self, path: str, apply_fixes: bool = False) -> dict:
         """Roach Guardian: audita codigo (arquivo/pasta) por falhas de seguranca.
 

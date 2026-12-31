@@ -85,6 +85,11 @@ class TestGuardianTexto(unittest.TestCase):
         self.assertIn("shell=True", new)
         self.assertIn("pickle.loads", new)
         self.assertIn("eval(", new)
+        # comentario documentando o padrao NAO e reescrito nem contado
+        commented, n2 = apply_safe_fixes('# nao faca verify=False assim\nr = requests.get(u, verify=False)\n')
+        self.assertEqual(n2, 1)
+        self.assertIn('# nao faca verify=False assim', commented)
+        self.assertIn('verify=True', commented)
 
 
 class TestGuardianArquivos(unittest.TestCase):

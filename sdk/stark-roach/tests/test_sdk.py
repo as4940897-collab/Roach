@@ -33,6 +33,8 @@ class FakeTransport:
             return {"vectors": [[0.1, 0.2]]}
         if t == "GUARDIAN":
             return {"findings": [], "summary": {"total": 0, "crit": 0, "fixed": 0}}
+        if t == "TRAIN":
+            return {"action": "validate", "report": {"ok": True, "valid": 3}}
         return {}
 
     def close(self):
@@ -74,6 +76,16 @@ class TestFakeTransport(unittest.TestCase):
         self.assertEqual(last["type"], "GUARDIAN")
         self.assertEqual(last["payload"]["path"], r"C:\proj\app.py")
         self.assertTrue(last["payload"]["apply_fixes"])
+        rk.close()
+
+    def test_trainer_payload(self):
+        from stark_roach import RoachClient
+        tp = FakeTransport()
+        rk = RoachClient(transport=tp)
+        out = rk.trainer({"action": "validate", "path": "data/train.jsonl"})
+        self.assertTrue(out["report"]["ok"])
+        self.assertEqual(tp.calls[-1]["type"], "TRAIN")
+        self.assertEqual(tp.calls[-1]["payload"]["action"], "validate")
         rk.close()
 
 

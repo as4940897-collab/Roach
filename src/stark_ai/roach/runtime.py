@@ -100,6 +100,10 @@ class RoachRuntime:
     def diagnose(self, repair: bool = False) -> dict:
         return self._call(P.DIAGNOSE, {"repair": repair})
 
+    def trainer(self, payload: dict) -> dict:
+        """Braco treinador: validate/plan/create_job/list_jobs/run_job (ver trainer.py)."""
+        return self._call(P.TRAIN, payload)
+
     def guardian_audit(self, path: str, apply_fixes: bool = False) -> dict:
         """Roach Guardian: audita codigo a procura de falhas de seguranca.
 

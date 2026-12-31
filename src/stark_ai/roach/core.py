@@ -653,6 +653,8 @@ class RoachCore:
                 return self._resp(msg, True, self.diagnose(repair=bool(payload.get("repair"))))
             if type_ == P.GUARDIAN:
                 return self._resp(msg, True, self.guardian(payload))
+            if type_ == P.TRAIN:
+                return self._resp(msg, True, self.trainer(payload))
             return self._resp(msg, False, {"error": f"tipo Roach desconhecido: {type_}"})
         except Exception as e:  # erro vira mensagem, nunca derruba o nucleo
             return self._resp(msg, False, {"error": f"{type(e).__name__}: {e}"})
@@ -753,6 +755,65 @@ class RoachCore:
                      f"em {s.get('files_audited', 0)} arquivo(s)",
                      {"summary": s})
         return result
+
+    def trainer(self, payload: dict) -> dict:
+        """Braco TREINADOR: valida dataset, monta receita e registra jobs de treino.
+
+        Acoes: validate {path} | plan {dataset, base?, epochs?, lr?, seq?, out?} |
+        create_job {dataset..., label?} | list_jobs {} |
+        run_job {id, execute?} | set_status {id, status}. Tipo admin-only no
+        gateway. Executar treino de verdade so com execute=True explicito.
+        """
+        from .trainer import (TrainerError, TrainerStore, build_plan,
+                              validate_dataset)
+        action = str(payload.get("action") or "").strip().lower()
+        try:
+            if action == "validate":
+                path = str(payload.get("path") or payload.get("dataset") or "").strip()
+                if not path:
+                    raise ValueError("TRAIN validate exige path/dataset")
+                return {"action": action, "report": validate_dataset(path)}
+            if action == "plan":
+                dataset = str(payload.get("dataset") or payload.get("path") or "").strip()
+                if not dataset:
+                    raise ValueError("TRAIN plan exige dataset")
+                return {"action": action,
+                        "plan": build_plan(dataset, base=payload.get("base"),
+                                           epochs=float(payload.get("epochs") or 2.0),
+                                           lr=float(payload.get("lr") or 5e-5),
+                                           seq=int(payload.get("seq") or 1024),
+                                           out=payload.get("out"))}
+            store = getattr(self, "_trainer_store", None)
+            if store is None:
+                store = self._trainer_store = TrainerStore()
+            if action == "create_job":
+                dataset = str(payload.get("dataset") or payload.get("path") or "").strip()
+                if not dataset:
+                    raise ValueError("TRAIN create_job exige dataset")
+                plan = build_plan(dataset, base=payload.get("base"),
+                                  epochs=float(payload.get("epochs") or 2.0),
+                                  lr=float(payload.get("lr") or 5e-5),
+                                  seq=int(payload.get("seq") or 1024),
+                                  out=payload.get("out"))
+                job = store.create_job(plan, label=str(payload.get("label") or ""))
+                self._notify("info", "Roach Treinador: job criado",
+                             f"{job['id']} ({plan['total_steps']} passos estimados)",
+                             {"job_id": job["id"]})
+                return {"action": action, "job": job, "plan": plan}
+            if action == "list_jobs":
+                return {"action": action, "jobs": store.list()}
+            if action == "run_job":
+                result = store.run_job(str(payload.get("id") or ""),
+                                       execute=bool(payload.get("execute")))
+                return {"action": action, **result}
+            if action == "set_status":
+                job = store.set_status(str(payload.get("id") or ""),
+                                       str(payload.get("status") or ""))
+                return {"action": action, "job": job}
+        except TrainerError as e:
+            raise ValueError(str(e)) from e
+        raise ValueError(f"TRAIN acao desconhecida: {action!r} "
+                         "(use validate|plan|create_job|list_jobs|run_job|set_status)")
 
     def _status(self) -> dict:
         hw = self._hardware()
