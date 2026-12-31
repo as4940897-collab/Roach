@@ -157,13 +157,23 @@ def audit_text(text: str, label: str = "-") -> list[dict]:
 
 
 def apply_safe_fixes(text: str) -> tuple[str, int]:
-    """Aplica somente correcoes mecanicas seguras; devolve (novo_texto, n)."""
-    out = str(text)
+    """Aplica somente correcoes mecanicas seguras; devolve (novo_texto, n).
+
+    Linhas de comentario inteiro nao sao reescritas (mesma regra da
+    auditoria): documentar o padrao perigoso num comentario nao conta.
+    """
     total = 0
-    for rule_id, (pat, repl) in SAFE_FIXES.items():
-        out, n = re.subn(pat, repl, out)
-        total += n
-    return out, total
+    out_lines = []
+    for line in str(text).splitlines(keepends=True):
+        if line.lstrip().startswith("#"):
+            out_lines.append(line)
+            continue
+        new_line = line
+        for _rule_id, (pat, repl) in SAFE_FIXES.items():
+            new_line, n = re.subn(pat, repl, new_line)
+            total += n
+        out_lines.append(new_line)
+    return "".join(out_lines), total
 
 
 def _summary(findings: list[dict], files: int, fixed: int = 0) -> dict:
