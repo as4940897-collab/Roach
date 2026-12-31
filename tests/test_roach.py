@@ -297,17 +297,25 @@ class TestMecanismosNovos(unittest.TestCase):
 
     def test_warm_previsao_pelo_texto(self):
         import time
+        from types import SimpleNamespace
+        from unittest.mock import patch
         core = RoachCore(Hardware("f", 8, 16.0, None, None, False))
         calls = []
-        core._ensure_server = lambda mid, embedding=False: (calls.append(mid), (object(), []))[1]
-        resp = core.handle({"v": 1, "id": 1, "type": "WARM",
-                            "payload": {"text": "escreva uma funcao python de ordenacao"}})
+        core._ensure_server = lambda mid, embedding=False, **kwargs: (
+            calls.append(mid), (object(), []))[1]
+        with tempfile.TemporaryDirectory() as td:
+            fake_model = Path(td) / "coder.gguf"
+            fake_model.touch()
+            with patch("stark_ai.roach.core.get",
+                       return_value=SimpleNamespace(path=fake_model)):
+                resp = core.handle({"v": 1, "id": 1, "type": "WARM",
+                                    "payload": {"text": "escreva uma funcao python de ordenacao"}})
+                for _ in range(40):
+                    if calls:
+                        break
+                    time.sleep(0.05)
         self.assertTrue(resp["payload"]["warming"])
         self.assertEqual(resp["payload"]["model_id"], "coder-7b")
-        for _ in range(40):
-            if calls:
-                break
-            time.sleep(0.05)
         self.assertEqual(calls, ["coder-7b"])
 
 
