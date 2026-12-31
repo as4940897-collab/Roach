@@ -130,6 +130,29 @@ class TestRecuperacao(unittest.TestCase):
         self.assertEqual(srv.starts, 1)
         self.assertEqual(len(_FakeServer.instances), 2)  # tentativa falha + retry ok
 
+    def test_warm_nao_expulsa_quando_orcamento_esta_cheio(self):
+        core = RoachCore(SMALL_HW)
+        core._idle_ttl_s = 0.0
+        core._servers["fast-1.5b"] = _Entry(_FakeServer(), 1)  # 1.4 GB de 2.2
+        called = []
+        core._ensure_server = lambda mid, embedding=False: (called.append(mid), (object(), []))[1]
+        resp = core.warm({"model_id": "general-4b"})  # 2.9 GB nao cabe junto
+        self.assertFalse(resp["warming"])
+        self.assertEqual(resp["reason"], "orcamento_cheio")
+        time.sleep(0.1)
+        self.assertEqual(called, [])
+        self.assertIn("fast-1.5b", core._servers)
+
+    def test_config_idle_ttl_sanitizado(self):
+        self.assertEqual(sanitize_config({"idle_ttl_s": 999999})["idle_ttl_s"], 86400.0)
+        self.assertEqual(sanitize_config({"idle_ttl_s": -5})["idle_ttl_s"], 0.0)
+        self.assertNotIn("idle_ttl_s", sanitize_config({"idle_ttl_s": "abc"}))
+        resp = RoachCore(FAKE_HW).handle({"v": 1, "id": 1, "type": "CONFIG",
+                                          "payload": {"idle_ttl_s": 45}})
+        self.assertEqual(resp["payload"]["idle_ttl_s"], 45.0)
+
+    # Portados do espelho publico (sessao de 29/12 na copia de Downloads):
+    # corridas do warm sob lock — nunca podem expulsar residente.
     def test_warm_nao_expulsa_residente_ao_falhar_carga(self):
         core = RoachCore(FAKE_HW)
         core._idle_ttl_s = 0.0
@@ -149,19 +172,6 @@ class TestRecuperacao(unittest.TestCase):
         self.assertFalse(core._warming)
         self.assertIn("fast-1.5b", core._servers)
         self.assertFalse(resident.stopped)
-
-    def test_warm_nao_expulsa_quando_orcamento_esta_cheio(self):
-        core = RoachCore(SMALL_HW)
-        core._idle_ttl_s = 0.0
-        core._servers["fast-1.5b"] = _Entry(_FakeServer(), 1)  # 1.4 GB de 2.2
-        called = []
-        core._ensure_server = lambda mid, embedding=False: (called.append(mid), (object(), []))[1]
-        resp = core.warm({"model_id": "general-4b"})  # 2.9 GB nao cabe junto
-        self.assertFalse(resp["warming"])
-        self.assertEqual(resp["reason"], "orcamento_cheio")
-        time.sleep(0.1)
-        self.assertEqual(called, [])
-        self.assertIn("fast-1.5b", core._servers)
 
     def test_warm_revalida_orcamento_depois_de_esperar_lock(self):
         core = RoachCore(FAKE_HW)
@@ -192,14 +202,6 @@ class TestRecuperacao(unittest.TestCase):
         self.assertEqual(called, [])
         self.assertIn("fast-1.5b", core._servers)
         self.assertFalse(resident.stopped)
-
-    def test_config_idle_ttl_sanitizado(self):
-        self.assertEqual(sanitize_config({"idle_ttl_s": 999999})["idle_ttl_s"], 86400.0)
-        self.assertEqual(sanitize_config({"idle_ttl_s": -5})["idle_ttl_s"], 0.0)
-        self.assertNotIn("idle_ttl_s", sanitize_config({"idle_ttl_s": "abc"}))
-        resp = RoachCore(FAKE_HW).handle({"v": 1, "id": 1, "type": "CONFIG",
-                                          "payload": {"idle_ttl_s": 45}})
-        self.assertEqual(resp["payload"]["idle_ttl_s"], 45.0)
 
 
 if __name__ == "__main__":

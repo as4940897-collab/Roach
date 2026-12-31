@@ -77,6 +77,8 @@ def sanitize_config(payload: dict) -> dict:
         clean_etoken: dict = {}
         if "enabled" in etoken:
             clean_etoken["enabled"] = bool(etoken["enabled"])
+        if "shadow" in etoken:
+            clean_etoken["shadow"] = bool(etoken["shadow"])
         if etoken.get("input_budget_tokens") is not None:
             v = _clamp_int(etoken["input_budget_tokens"], 256, 65536)
             if v is not None:
@@ -141,19 +143,6 @@ def validate_infer(payload: dict) -> None:
     model_id = payload.get("model_id")
     if model_id is not None and model_id not in REGISTRY:
         raise ValueError(f"modelo nao registrado: {model_id}")
-    max_tokens = payload.get("max_tokens")
-    if max_tokens is not None:
-        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int):
-            raise ValueError("max_tokens deve ser inteiro")
-        if not 1 <= max_tokens <= 32768:
-            raise ValueError("max_tokens fora da faixa 1..32768")
-    temperature = payload.get("temperature")
-    if temperature is not None:
-        if isinstance(temperature, bool) or not isinstance(temperature, (int, float)):
-            raise ValueError("temperature deve ser numerica")
-        temperature = float(temperature)
-        if temperature != temperature or temperature < 0 or temperature > 2:
-            raise ValueError("temperature fora da faixa 0..2")
 
 
 def validate_embed(payload: dict) -> None:

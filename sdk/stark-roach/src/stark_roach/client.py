@@ -9,8 +9,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 
 
 class RoachError(RuntimeError):
@@ -22,6 +20,7 @@ class RoachConfig:
     """Configuracao validada do nucleo (mesmos limites do policy do Roach)."""
 
     etoken_enabled: bool = True
+    etoken_shadow: bool = False
     etoken_input_budget_tokens: int | None = None
     etoken_keep_recent: int = 2
     eco_default: bool = False
@@ -47,6 +46,7 @@ class RoachConfig:
 
     def to_payload(self) -> dict:
         etoken: dict = {"enabled": bool(self.etoken_enabled),
+                        "shadow": bool(self.etoken_shadow),
                         "keep_recent": int(self.etoken_keep_recent)}
         if self.etoken_input_budget_tokens is not None:
             etoken["input_budget_tokens"] = int(self.etoken_input_budget_tokens)
@@ -130,27 +130,19 @@ class RoachClient:
                 if attempt >= self.retries or on_token is not None:
                     raise
                 # 429 com Retry-After: espera o servidor; demais: backoff curto.
-                delay = self._retry_hint(
-                    getattr(e, "_retry_after", None), attempt, self.retry_delay_s)
+                delay = self._retry_hint(getattr(e, "_retry_after", None), attempt)
                 if delay > 0:
                     time.sleep(min(delay, 10.0))
         raise last_err or RoachError("gateway Roach falhou")
 
     @staticmethod
-    def _retry_hint(retry_after: str | None, attempt: int,
-                    retry_delay_s: float = 0.5) -> float:
+    def _retry_hint(retry_after: str | None, attempt: int) -> float:
         if retry_after:
             try:
-                return max(0.0, float(retry_after))
+                return float(retry_after)
             except ValueError:
-                try:
-                    retry_at = parsedate_to_datetime(retry_after)
-                    if retry_at.tzinfo is None:
-                        retry_at = retry_at.replace(tzinfo=timezone.utc)
-                    return max(0.0, (retry_at - datetime.now(timezone.utc)).total_seconds())
-                except (TypeError, ValueError, OverflowError):
-                    pass
-        return max(0.0, retry_delay_s) * (2 ** attempt)
+                pass
+        return 0.5 * (2 ** attempt)
 
     def _http_once(self, msg: dict, on_token=None) -> dict:
         headers = {"Content-Type": "application/json"}
@@ -243,6 +235,17 @@ class RoachClient:
 
     def diagnose(self, repair: bool = False) -> dict:
         return self._call("DIAGNOSE", {"repair": bool(repair)})
+
+    def guardian_audit(self, path: str, apply_fixes: bool = False) -> dict:
+        """Roach Guardian: audita codigo (arquivo/pasta) por falhas de seguranca.
+
+        No gateway remoto exige chave de **admin**. Sem `apply_fixes` apenas
+        reporta achados (trechos redigidos, sem o segredo); com ele, aplica
+        somente correcoes mecanicas seguras (verify=False, SSL nao
+        verificado, debug=True) — o resto exige correcao manual.
+        """
+        return self._call("GUARDIAN", {"path": str(path),
+                                       "apply_fixes": bool(apply_fixes)})
 
     def shutdown(self) -> dict:
         return self._call("SHUTDOWN")

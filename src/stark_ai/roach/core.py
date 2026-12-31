@@ -13,17 +13,33 @@ import shutil
 import socket
 import threading
 import time
+from pathlib import Path
 
 from ..config import ROOT
 from ..gguf import block_count, is_moe, read_metadata
 from ..hardware import Hardware, detect
 from ..models import DRAFT_FOR, REGISTRY, get
 from ..router import route
+from . import licensing
 from . import protocol as P
 from . import web as webmod
 from .host import capabilities, hygiene_decision, telemetry
 from .policy import sanitize_config, validate_embed, validate_infer
 from .etoken import compress_messages as etoken_compress
+
+
+def _free_daily_limit_env() -> int:
+    """Limite do plano gratuito. 0/ausente/invalido cai no padrao 200.
+
+    Nao existe mais atalho por ambiente para 'ilimitado no gratuito': plano
+    pago e' liberado por licenca assinada (ver licensing.py).
+    """
+    raw = os.environ.get("ROACH_FREE_DAILY_LIMIT", "200")
+    try:
+        v = int(raw)
+    except (TypeError, ValueError):
+        return 200
+    return v if v > 0 else 200
 
 # Decodificacao especulativa dinamica: draft da mesma familia por alvo.
 DRAFT_MAP = {**DRAFT_FOR, "general-4b": "qwen3-1.7b"}
@@ -188,9 +204,23 @@ class RoachCore:
         self._cache_override: dict[str, str] = {}
         self._eco_default = False
         # Braco e-token: comprime o contexto antes da inferencia (so age acima do orcamento).
+        # shadow=True mede a economia sem alterar o trafego (piloto enterprise).
         self._etoken = {"enabled": os.environ.get("ROACH_ETOKEN", "1") != "0",
+                        "shadow": os.environ.get("ROACH_ETOKEN_SHADOW") == "1",
                         "input_budget_tokens": None, "keep_recent": 2}
+        self._etoken_shadow = {"requests": 0, "before": 0, "after": 0,
+                               "saved_tokens": 0, "saved_pct": 0.0,
+                               "compressed_requests": 0, "vetoed": 0}
         self._web_enabled = os.environ.get("ROACH_WEB") == "1"  # mega-intertravamento: padrao DESLIGADO
+        # temp2 (fase final): vigia consentido local + limite transparente do gratuito.
+        from .temp2 import Temp2
+        self._free_limit_base = _free_daily_limit_env()
+        self._temp2 = Temp2(free_daily_limit=self._free_limit_base,
+                            consent=os.environ.get("ROACH_TEMP2_CONSENT") == "1")
+        # Licenca offline assinada (Ed25519): define plano e limite diario.
+        self._license = licensing.load_license()
+        self._license_mtime = self._license_file_mtime()
+        self._apply_license_limits()
         self._web_domains: list[str] | None = None
         self._notify_cb = None
         self._circuits: dict[str, dict] = {}
@@ -198,6 +228,50 @@ class RoachCore:
         self._idle_ttl_s = max(0.0, _env_float("ROACH_IDLE_TTL_S", 300.0))
         self._reaper_started = False
         self._reaper_stop = threading.Event()
+
+    # ----- licenca offline e limite diario -----
+    @staticmethod
+    def _license_file_mtime() -> float | None:
+        if os.environ.get("ROACH_LICENSE", "").strip():
+            return None  # licenca por ambiente: nao ha arquivo para observar
+        try:
+            p = Path(os.environ.get("ROACH_LICENSE_PATH") or licensing.default_license_path())
+            return p.stat().st_mtime if p.is_file() else 0.0
+        except OSError:
+            return None
+
+    def _apply_license_limits(self) -> None:
+        if self._license.active:
+            self._temp2.free_daily_limit = self._license.daily_limit
+        else:
+            self._temp2.free_daily_limit = self._free_limit_base
+
+    def _quota_message(self) -> str | None:
+        lic = self._license
+        if lic.active and lic.daily_limit > 0:
+            return (f"limite diario do plano {lic.plan_label} ({lic.daily_limit} pedidos) "
+                    f"atingido. Renove a licenca ou fale com a STARK TECHNOLOGISE.")
+        return None
+
+    def reload_license(self, path: str | None = None, token: str | None = None,
+                       public_key_hex: str | None = None) -> dict:
+        """Recarrega a licenca (arquivo/env ou token explicito) e aplica o limite."""
+        if token is not None:
+            self._license = licensing.load_license(
+                token=token, public_key_hex=public_key_hex)
+        else:
+            self._license = licensing.load_license(
+                path=path, public_key_hex=public_key_hex)
+        self._license_mtime = self._license_file_mtime()
+        self._apply_license_limits()
+        return self._license.public_dict()
+
+    def _maybe_reload_license(self) -> None:
+        if os.environ.get("ROACH_LICENSE", "").strip():
+            return
+        mtime = self._license_file_mtime()
+        if mtime is not None and mtime != self._license_mtime:
+            self.reload_license()
 
     # ----- territorio p/ modelo pesado em maquina fraca -----
     def _budget(self, hw: Hardware) -> float:
@@ -246,9 +320,7 @@ class RoachCore:
             return 99, True
         layers = self._layers(spec)
         if not layers:
-            # Sem metadados confiaveis nao existe base para supor que parte
-            # do modelo cabe na GPU. Fallback seguro: executar na CPU.
-            return 0, False
+            return 99, True
         return max(0, min(layers, int(layers * frac))), True
 
     @staticmethod
@@ -275,9 +347,11 @@ class RoachCore:
         lite = self._lite_opts.get(model_id)
         if lite:
             gpu = lite.get("device") == "gpu" and hw.cuda_available
-            ngl, gpu_ok = self._ngl_and_gpu(spec, hw) if gpu else (0, False)
+            ngl, _ = self._ngl_and_gpu(spec, hw) if gpu else (0, False)
+            if lite.get("device") == "gpu" and hw.cuda_available and ngl == 99:
+                pass  # integral
             return {"ctx": lite.get("ctx") or spec.default_ctx,
-                    "ngl": ngl, "prefer_cuda": gpu_ok,
+                    "ngl": ngl, "prefer_cuda": bool(gpu),
                     "flash_attn": lite.get("flash_attn"),
                     "cache_k": lite.get("cache_k"), "cache_v": lite.get("cache_v"),
                     "spec_type": lite.get("spec_type"), "parallel": lite.get("parallel")}
@@ -563,17 +637,22 @@ class RoachCore:
                 with self._infer_lock, self._embed_lock:
                     return self._resp(msg, True, {"stopped": self.shutdown()})
             if type_ == P.HELLO:
+                self._maybe_reload_license()
                 caps = capabilities(self._hardware())
                 caps["budget_gb"] = round(self._budget(self._hardware()), 2)
+                caps["license"] = self._license.public_dict()
                 return self._resp(msg, True, caps)
             if type_ == P.CONFIG:
                 return self._resp(msg, True, self._apply_config(payload))
             if type_ == P.WARM:
                 return self._resp(msg, True, self.warm(payload))
             if type_ == P.STATUS:
+                self._maybe_reload_license()
                 return self._resp(msg, True, self._status())
             if type_ == P.DIAGNOSE:
                 return self._resp(msg, True, self.diagnose(repair=bool(payload.get("repair"))))
+            if type_ == P.GUARDIAN:
+                return self._resp(msg, True, self.guardian(payload))
             return self._resp(msg, False, {"error": f"tipo Roach desconhecido: {type_}"})
         except Exception as e:  # erro vira mensagem, nunca derruba o nucleo
             return self._resp(msg, False, {"error": f"{type(e).__name__}: {e}"})
@@ -650,6 +729,31 @@ class RoachCore:
             findings.append({"level": "info", "code": "ok", "message": "tudo certo por aqui"})
         return {"findings": findings, "repaired": repaired}
 
+    def guardian(self, payload: dict) -> dict:
+        """Roach Guardian: audita codigo (arquivo/pasta) atras de falhas de seguranca.
+
+        Payload: {"path": str, "apply_fixes": bool}. Sem apply_fixes, nada e'
+        alterado. Com ele, so correcoes mecanicas seguras sao aplicadas
+        (verify=False, contexto SSL nao verificado, debug=True). Achados nunca
+        contem o segredo em si (trechos redigidos). Uso administrativo:
+        no gateway, GUARDIAN e' tipo admin-only (fora de CLIENT_TYPES).
+        """
+        from .guardian import GuardianError, audit_path
+        path = str(payload.get("path") or "").strip()
+        if not path:
+            raise ValueError("GUARDIAN exige path (arquivo ou pasta do codigo a auditar)")
+        try:
+            result = audit_path(path, apply_fixes=bool(payload.get("apply_fixes")))
+        except GuardianError as e:
+            raise ValueError(str(e)) from e
+        s = result.get("summary") or {}
+        self._notify("warn" if s.get("crit") else "info",
+                     "Roach Guardian: auditoria concluida",
+                     f"{s.get('total', 0)} achado(s) ({s.get('crit', 0)} critico(s)) "
+                     f"em {s.get('files_audited', 0)} arquivo(s)",
+                     {"summary": s})
+        return result
+
     def _status(self) -> dict:
         hw = self._hardware()
         with self._state_lock:
@@ -669,8 +773,16 @@ class RoachCore:
             "web_enabled": self._web_enabled,
             "circuits_open": sorted(m for m in circuit_ids if self._circuit_open(m)),
             "warming": sorted(warming_ids),
+            "license": self._license.public_dict(),
+            "etoken_shadow": self._shadow_summary(),
             "host": self._telemetry_now(),
         }
+
+    def _shadow_summary(self) -> dict:
+        s = self._etoken_shadow
+        before = s["before"]
+        return {**s,
+                "saved_pct": round((1 - s["after"] / before) * 100, 1) if before else 0.0}
 
     # ---------------- pre-aquecimento preditivo ----------------
     def warm(self, payload: dict) -> dict:
@@ -720,6 +832,13 @@ class RoachCore:
 
     def _infer(self, payload: dict, emit_token) -> dict:
         validate_infer(payload)
+        # Licenca/limite: recarrega se o arquivo mudou; bloqueia com mensagem legivel.
+        self._maybe_reload_license()
+        _blocked = self._temp2.check_free(self._quota_message())
+        if _blocked:
+            self._temp2.record("infer", payload.get("model_id"), ok=False)
+            raise RuntimeError(_blocked)
+        _t0 = time.time()
         messages = payload.get("messages") or [
             {"role": "user", "content": payload.get("prompt", "")}]
         model_id = payload.get("model_id")
@@ -785,16 +904,37 @@ class RoachCore:
                          f"{compacted} par(es) antigo(s) removido(s) p/ caber no ctx",
                          {"pares": compacted})
         # Braco e-token: resume o miolo para gastar menos token de entrada.
-        etoken_stats = {"before": 0, "after": 0, "saved_pct": 0.0, "compressed": 0}
-        if self._etoken.get("enabled"):
-            budget = self._etoken.get("input_budget_tokens") or int(ctx_tokens * 0.5)
-            messages, etoken_stats = etoken_compress(
-                messages, int(budget), keep_recent=int(self._etoken.get("keep_recent", 2)))
-            if etoken_stats.get("compressed"):
+        # Modo sombra (shadow=True) mede a economia sem alterar o trafego; tem
+        # prioridade sobre enabled para o piloto nunca mudar o comportamento.
+        etoken_stats = {"before": 0, "after": 0, "saved_pct": 0.0, "compressed": 0,
+                        "shadow": False, "applied": False}
+        et_cfg = self._etoken
+        if et_cfg.get("enabled") or et_cfg.get("shadow"):
+            budget = et_cfg.get("input_budget_tokens") or int(ctx_tokens * 0.5)
+            candidate, stats = etoken_compress(
+                messages, int(budget), keep_recent=int(et_cfg.get("keep_recent", 2)))
+            shadow_mode = bool(et_cfg.get("shadow"))
+            if shadow_mode:
+                s = self._etoken_shadow
+                s["requests"] += 1
+                s["before"] += int(stats.get("before", 0))
+                s["after"] += int(stats.get("after", 0))
+                s["saved_tokens"] += max(0, int(stats.get("before", 0)) -
+                                         int(stats.get("after", 0)))
+                if stats.get("compressed"):
+                    s["compressed_requests"] += 1
+                if stats.get("vetoed"):
+                    s["vetoed"] += 1
+                etoken_stats = {**stats, "shadow": True, "applied": False}
+            else:
+                messages = candidate
+                etoken_stats = {**stats, "shadow": False,
+                                "applied": bool(stats.get("compressed"))}
+            if stats.get("compressed") and not shadow_mode:
                 self._notify("info", "e-token: contexto comprimido",
-                             f"{etoken_stats['before']} -> {etoken_stats['after']} tok "
-                             f"(-{etoken_stats['saved_pct']}%)",
-                             {k: v for k, v in etoken_stats.items() if k != "subject"})
+                             f"{stats['before']} -> {stats['after']} tok "
+                             f"(-{stats['saved_pct']}%)",
+                             {k: v for k, v in stats.items() if k != "subject"})
         if spec.family == "qwen3" and not think and messages:
             for i in range(len(messages) - 1, -1, -1):
                 if messages[i].get("role") == "user":
@@ -826,6 +966,8 @@ class RoachCore:
                 if emit_token:
                     emit_token(piece, model_id, kind)
         except Exception:
+            self._temp2.record("infer", model_id, ok=False,
+                               seconds=time.time() - _t0)
             self._record_result(model_id, False)
             with self._state_lock:
                 dead = self._servers.pop(model_id, None)
@@ -833,6 +975,9 @@ class RoachCore:
                 dead.server.stop()
             raise
         self._record_result(model_id, True)
+        self._temp2.record("infer", model_id,
+                           tokens_est=estimate_tokens(prompt_text),
+                           seconds=time.time() - _t0, ok=True)
         with self._state_lock:
             self._tokens_total[model_id] = self._tokens_total.get(model_id, 0) + \
                 estimate_tokens(prompt_text) + estimate_tokens("".join(chunks))

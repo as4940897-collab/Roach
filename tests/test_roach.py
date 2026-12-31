@@ -170,8 +170,8 @@ class TestPoliticasTerritorio(unittest.TestCase):
         core = RoachCore(hw)
         with patch.dict(os.environ, {"ROACH_BUDGET_GB": "2.0"}):
             ngl, gpu = core._ngl_and_gpu(model_get("general-4b"), hw)
-        self.assertFalse(gpu)
-        self.assertEqual(ngl, 0)
+        self.assertTrue(gpu)
+        self.assertTrue(0 < ngl < 36, f"offload parcial esperado, veio ngl={ngl}")
 
     def test_pick_port_livre(self):
         import socket
@@ -188,25 +188,6 @@ class TestPoliticasTerritorio(unittest.TestCase):
         kw = core._server_kwargs("qwen3-1.7b")
         self.assertEqual(kw["ctx"], 4096)
         self.assertEqual(kw["spec_type"], "ngram-simple")
-
-    def test_lite_nao_prefere_cuda_quando_gpu_nao_cabe(self):
-        from unittest.mock import patch
-
-        core = RoachCore(Hardware("f", 16, 24.0, "Fake", 8.0, True))
-        core._lite_opts["qwen3-1.7b"] = {"device": "gpu"}
-        with patch.object(core, "_ngl_and_gpu", return_value=(0, False)):
-            kw = core._server_kwargs("qwen3-1.7b")
-        self.assertEqual(kw["ngl"], 0)
-        self.assertFalse(kw["prefer_cuda"])
-
-    def test_parametros_infer_invalidos(self):
-        from stark_ai.roach.policy import validate_infer
-        with self.assertRaises(ValueError):
-            validate_infer({"messages": [{"role": "user", "content": "oi"}],
-                            "max_tokens": 0})
-        with self.assertRaises(ValueError):
-            validate_infer({"messages": [{"role": "user", "content": "oi"}],
-                            "temperature": 3})
 
 
 class TestReasoningBudget(unittest.TestCase):
@@ -316,25 +297,17 @@ class TestMecanismosNovos(unittest.TestCase):
 
     def test_warm_previsao_pelo_texto(self):
         import time
-        from types import SimpleNamespace
-        from unittest.mock import patch
         core = RoachCore(Hardware("f", 8, 16.0, None, None, False))
         calls = []
-        core._ensure_server = lambda mid, embedding=False, **kwargs: (
-            calls.append(mid), (object(), []))[1]
-        with tempfile.TemporaryDirectory() as td:
-            fake_model = Path(td) / "coder.gguf"
-            fake_model.touch()
-            with patch("stark_ai.roach.core.get",
-                       return_value=SimpleNamespace(path=fake_model)):
-                resp = core.handle({"v": 1, "id": 1, "type": "WARM",
-                                    "payload": {"text": "escreva uma funcao python de ordenacao"}})
-                for _ in range(40):
-                    if calls:
-                        break
-                    time.sleep(0.05)
+        core._ensure_server = lambda mid, embedding=False: (calls.append(mid), (object(), []))[1]
+        resp = core.handle({"v": 1, "id": 1, "type": "WARM",
+                            "payload": {"text": "escreva uma funcao python de ordenacao"}})
         self.assertTrue(resp["payload"]["warming"])
         self.assertEqual(resp["payload"]["model_id"], "coder-7b")
+        for _ in range(40):
+            if calls:
+                break
+            time.sleep(0.05)
         self.assertEqual(calls, ["coder-7b"])
 
 

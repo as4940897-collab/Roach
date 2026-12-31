@@ -15,6 +15,7 @@ from pathlib import Path
 from ..config import ROOT
 
 LOG_PATH = ROOT / "logs" / "notifications.log"
+MAX_LOG_BYTES = 2_000_000
 LEVELS = ("info", "warn", "crit")
 
 
@@ -57,6 +58,11 @@ class NotificationBus:
         if self._log_path is not None:
             try:
                 self._log_path.parent.mkdir(parents=True, exist_ok=True)
+                # rotacao simples em 2 MB: o log nunca cresce sem limite
+                if self._log_path.exists() and \
+                        self._log_path.stat().st_size > MAX_LOG_BYTES:
+                    self._log_path.replace(self._log_path.with_name(
+                        self._log_path.stem + ".old" + self._log_path.suffix))
                 with open(self._log_path, "a", encoding="utf-8") as f:
                     f.write(json.dumps(n.to_dict(), ensure_ascii=False) + "\n")
             except Exception:

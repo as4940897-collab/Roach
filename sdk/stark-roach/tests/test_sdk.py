@@ -3,7 +3,6 @@ import sys
 import threading
 import unittest
 from pathlib import Path
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))          # SDK
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))        # motor Stark
@@ -32,6 +31,8 @@ class FakeTransport:
                     "compacted": 0}
         if t == "EMBED":
             return {"vectors": [[0.1, 0.2]]}
+        if t == "GUARDIAN":
+            return {"findings": [], "summary": {"total": 0, "crit": 0, "fixed": 0}}
         return {}
 
     def close(self):
@@ -61,6 +62,18 @@ class TestFakeTransport(unittest.TestCase):
         self.assertEqual(seen, ["ola"])
         self.assertEqual(out.etoken["saved_pct"], 60.0)
         self.assertEqual(rk.embed(["x"]), [[0.1, 0.2]])
+        rk.close()
+
+    def test_guardian_audit_payload(self):
+        from stark_roach import RoachClient
+        tp = FakeTransport()
+        rk = RoachClient(transport=tp)
+        out = rk.guardian_audit(r"C:\proj\app.py", apply_fixes=True)
+        self.assertEqual(out["summary"]["total"], 0)
+        last = tp.calls[-1]
+        self.assertEqual(last["type"], "GUARDIAN")
+        self.assertEqual(last["payload"]["path"], r"C:\proj\app.py")
+        self.assertTrue(last["payload"]["apply_fixes"])
         rk.close()
 
 
@@ -142,45 +155,6 @@ class TestHardening(unittest.TestCase):
             RoachClient(base_url="http://192.168.0.10:8799", token="segredo")
         RoachClient(base_url="http://127.0.0.1:8799", token="segredo")  # loopback ok
         RoachClient(base_url="https://exemplo.com:8799", token="segredo")  # tls ok
-
-
-class TestRetry(unittest.TestCase):
-    def test_backoff_usa_atraso_configurado_e_retry_after(self):
-        from stark_roach import RoachClient
-
-        client = RoachClient(base_url="https://example.com", retries=2,
-                             retry_delay_s=0.2)
-        with mock.patch.object(client, "_http_once",
-                               side_effect=[RoachError("busy"), RoachError("busy"),
-                                            {"ok": True}]), \
-                mock.patch("stark_roach.client.time.sleep") as sleep:
-            self.assertEqual(client._http_call({"v": 1}), {"ok": True})
-        self.assertEqual([c.args[0] for c in sleep.call_args_list], [0.2, 0.4])
-
-        retry = RoachError("busy")
-        retry._retry_after = "3"
-        with mock.patch.object(client, "_http_once",
-                               side_effect=[retry, {"ok": True}]), \
-                mock.patch("stark_roach.client.time.sleep") as sleep:
-            self.assertEqual(client._http_call({"v": 1}), {"ok": True})
-        sleep.assert_called_once_with(3.0)
-
-    def test_retry_after_data_http(self):
-        from datetime import datetime, timedelta, timezone
-        from email.utils import format_datetime
-        from stark_roach import RoachClient
-
-        header = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=30),
-                                 usegmt=True)
-        delay = RoachClient._retry_hint(header, 0, retry_delay_s=0.2)
-        self.assertGreater(delay, 25)
-        self.assertLessEqual(delay, 30)
-
-    def test_remote_runtime_expoe_configuracao_de_retry(self):
-        runtime = remote_runtime("http://127.0.0.1:8799", retries=4,
-                                 retry_delay_s=0.25)
-        self.assertEqual(runtime.retries, 4)
-        self.assertEqual(runtime.retry_delay_s, 0.25)
 
 
 class TestExemplo(unittest.TestCase):

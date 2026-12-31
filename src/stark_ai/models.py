@@ -39,8 +39,8 @@ QWEN3_1_7B = ModelSpec("qwen3-1.7b", "Qwen3-1.7B-Q4_K_M.gguf",
 QWEN3_30B_A3B = ModelSpec("qwen3-30b-a3b", "Qwen3-30B-A3B-Q4_K_M.gguf",
                           "MoE 30B (3B ativos): qualidade de gigante via pinagem de experts",
                           17.3, 8192, "qwen3")
-CYBERCODER_3B = ModelSpec("cybercoder-3b", "Stark-CyberCoder-3B-v6-Q4_K_M.gguf",
-                          "cyberseguranca defensiva EXPERIMENTAL CyberCoder-1 (v6 ckpt16): rubrica antiga conceito 10/14 vs base 8/14, v3 14/43 vs 17/43; normalizada conceito 8/14 vs base 11/14, v3 14/43, holdout 7/14 vs 6/14",
+CYBERCODER_3B = ModelSpec("cybercoder-3b", "Stark-CyberCoder-3B-cc1v2-Q4_K_M.gguf",
+                          "cyberseguranca defensiva EXPERIMENTAL CyberCoder-1 (cc1-v2 ckpt62, principal desde 30/12/2026 por decisao do Augusto): normalizada conceito 9/14 vs base 11/14, v3 16/43 vs 14/43, holdout cyber 7/14 vs 6/14, holdout codigo 17/20 (empate base)",
                           2.4, 8192, "qwen2.5")
 CYBERCODER_3B_V7 = ModelSpec("cybercoder-3b-v7", "Stark-CyberCoder-3B-v7-Q4_K_M.gguf",
                              "cyberseguranca defensiva EXPERIMENTAL em testes v7 ckpt12: rubrica antiga conceito 10/14, v3 13/43 vs 17/43; normalizada conceito 8/14 vs base 11/14, v3 14/43, holdout 5/14 vs 6/14",

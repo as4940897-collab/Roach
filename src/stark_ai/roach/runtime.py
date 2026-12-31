@@ -65,14 +65,27 @@ class RoachRuntime:
         return self._call(P.CONFIG, {"eco_default": bool(on)})
 
     def configure_etoken(self, enabled: bool = True, input_budget_tokens: int | None = None,
-                         keep_recent: int | None = None) -> dict:
-        """Braco e-token: comprime o contexto antes da inferencia (economia de tokens)."""
+                         keep_recent: int | None = None, shadow: bool | None = None) -> dict:
+        """Braco e-token: comprime o contexto antes da inferencia (economia de tokens).
+
+        shadow=True mede a economia sem alterar o trafego (piloto enterprise).
+        """
         etoken: dict = {"enabled": bool(enabled)}
+        if shadow is not None:
+            etoken["shadow"] = bool(shadow)
         if input_budget_tokens is not None:
             etoken["input_budget_tokens"] = int(input_budget_tokens)
         if keep_recent is not None:
             etoken["keep_recent"] = int(keep_recent)
         return self._call(P.CONFIG, {"etoken": etoken})
+
+    def reload_license(self) -> dict:
+        """Recarrega o arquivo de licenca (apos instalar/renovar) sem reiniciar."""
+        core = getattr(self.transport, "core", None)
+        fn = getattr(core, "reload_license", None)
+        if fn is None:
+            return {}
+        return fn()
 
     def set_web_enabled(self, on: bool, domains: list[str] | None = None) -> dict:
         return self._call(P.CONFIG, {"web_enabled": bool(on),
@@ -86,6 +99,16 @@ class RoachRuntime:
 
     def diagnose(self, repair: bool = False) -> dict:
         return self._call(P.DIAGNOSE, {"repair": repair})
+
+    def guardian_audit(self, path: str, apply_fixes: bool = False) -> dict:
+        """Roach Guardian: audita codigo a procura de falhas de seguranca.
+
+        Sem apply_fixes apenas reporta; com ele, aplica somente correcoes
+        mecanicas seguras (verify=False, SSL nao verificado, debug=True).
+        Achados nunca expoem o segredo (trechos redigidos).
+        """
+        return self._call(P.GUARDIAN, {"path": str(path),
+                                       "apply_fixes": bool(apply_fixes)})
 
     def supervisor_stats(self) -> dict:
         fn = getattr(self.transport, "stats", None)

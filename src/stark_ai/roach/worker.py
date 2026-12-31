@@ -71,12 +71,6 @@ def main() -> int:
 
     stop = threading.Event()
     workers: list[threading.Thread] = []
-    try:
-        max_inflight = int(os.environ.get("ROACH_WORKER_MAX_INFLIGHT", "32"))
-    except ValueError:
-        max_inflight = 32
-    max_inflight = max(1, min(256, max_inflight))
-    inflight = threading.BoundedSemaphore(max_inflight)
 
     def dispatch(line: str) -> None:
         try:
@@ -84,23 +78,11 @@ def main() -> int:
                 stop.set()
         except Exception:
             traceback.print_exc(file=sys.stderr)  # stdout e' protocolo: nunca escrever nele
-        finally:
-            inflight.release()
 
     def reader() -> None:
         try:
             for line in sys.stdin:
                 if not line.strip():
-                    continue
-                if not inflight.acquire(blocking=False):
-                    try:
-                        msg = P.decode(line)
-                        req_id = msg["id"]
-                        send({"v": P.VERSION, "id": req_id, "type": P.RESPONSE,
-                              "ok": False,
-                              "payload": {"error": "gateway ocupado (limite simultaneo)"}})
-                    except Exception:
-                        pass
                     continue
                 t = threading.Thread(target=dispatch, args=(line,),
                                      daemon=True, name="roach-req")

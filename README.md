@@ -66,3 +66,24 @@ results should be published only with reproducible scripts and raw data.
 This source repository does not define a commercial license, service-level
 agreement, 24/7 support commitment, or update cadence. Confirm those terms
 separately with STARK TECHNOLOGISE; do not infer them from this source mirror.
+
+
+## Update — 2026-12-30
+
+Latest Roach runtime sync (source mirror only):
+
+- **Roach Guardian** (`GUARDIAN`): static security audit for AI-written
+  code — 16 rules, secrets always redacted, automatic fixes limited to
+  safe mechanical ones (`verify=True`, verified SSL context, debug off).
+- **Skills** in `skills/`: `e-token` (context compression), `stark-roach`
+  (orchestrator guide) and `roach-guardian` (security workflow for code AIs).
+- **Licensing client**: offline Ed25519 license verification (`STARK1...`)
+  with the production public key embedded. No private key material is in
+  this repository — issuance keys never leave STARK TECHNOLOGISE systems.
+- **Gateway roles & tenants**: admin vs per-tenant client keys (hashed at
+  rest), daily quotas, `/metrics`, access log without message content.
+- **e-token shadow mode**: measure savings without altering traffic.
+
+Still excluded by design: model weights (GGUF), engines, training data,
+adapters, logs and any private key material. Public visibility grants no
+license — see `LICENSE`.

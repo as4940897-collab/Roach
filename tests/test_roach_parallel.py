@@ -80,22 +80,6 @@ class TestDemux(unittest.TestCase):
         tp.close()
         td.cleanup()
 
-    def test_id_de_timeout_nao_pode_ser_reutilizado(self):
-        td, tp = _spawn(PipeTransport, DELAY_WORKER)
-        tp.request_timeout = 0.1
-        msg = P.make_msg(P.INFER, 37, {"delay": 0.4})
-        with self.assertRaises(TimeoutError):
-            tp.request(msg)
-        with self.assertRaisesRegex(RuntimeError, "aposentado"):
-            tp.request(msg)
-        time.sleep(0.5)  # deixa chegar a RESPONSE tardia
-        with self.assertRaisesRegex(RuntimeError, "aposentado"):
-            tp.request(msg)
-        tp.close()
-        self.assertTrue(tp.proc.stdin.closed)
-        self.assertTrue(tp.proc.stdout.closed)
-        td.cleanup()
-
     def test_paralelo_de_verdade(self):
         td, tp = _spawn(PipeTransport, DELAY_WORKER)
         results, order, toks = {}, [], {}
@@ -119,6 +103,24 @@ class TestDemux(unittest.TestCase):
             tp.request(P.make_msg(P.HELLO, 1, {}))
         self.assertIn("morreu", str(ctx.exception))
         tp.close()
+        td.cleanup()
+
+    # Portado do espelho publico (sessao de 29/12): id apos timeout nunca
+    # pode ser reutilizado (resposta tardia nao pode vazar p/ pedido novo).
+    def test_id_de_timeout_nao_pode_ser_reutilizado(self):
+        td, tp = _spawn(PipeTransport, DELAY_WORKER)
+        tp.request_timeout = 0.1
+        msg = P.make_msg(P.INFER, 37, {"delay": 0.4})
+        with self.assertRaises(TimeoutError):
+            tp.request(msg)
+        with self.assertRaisesRegex(RuntimeError, "aposentado"):
+            tp.request(msg)
+        time.sleep(0.5)  # deixa chegar a RESPONSE tardia
+        with self.assertRaisesRegex(RuntimeError, "aposentado"):
+            tp.request(msg)
+        tp.close()
+        self.assertTrue(tp.proc.stdin.closed)
+        self.assertTrue(tp.proc.stdout.closed)
         td.cleanup()
 
 

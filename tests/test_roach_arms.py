@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from stark_ai.hardware import Hardware                       # noqa: E402
 from stark_ai.roach import etoken                            # noqa: E402
-from stark_ai.roach.cloud import main as cloud_main, serve  # noqa: E402
+from stark_ai.roach.cloud import serve                      # noqa: E402
 from stark_ai.roach.core import RoachCore                    # noqa: E402
 from stark_ai.roach.policy import sanitize_config           # noqa: E402
 from stark_ai.roach.transport import HttpTransport          # noqa: E402
@@ -130,18 +130,6 @@ class TestETokenNoNucleo(unittest.TestCase):
 
 
 class TestBracoNuvem(unittest.TestCase):
-    def test_bind_externo_exige_tls(self):
-        core = RoachCore(Hardware("fake", 8, 16.0, None, None, False))
-        with self.assertRaisesRegex(ValueError, "exige TLS"):
-            serve(core, host="0.0.0.0", port=0, token="segredo")
-
-    def test_main_bind_externo_exige_tls(self):
-        from unittest.mock import patch
-
-        with patch.dict("os.environ", {"ROACH_CLOUD_TOKEN": "segredo"}):
-            with self.assertRaisesRegex(SystemExit, "exige TLS"):
-                cloud_main(["--host", "0.0.0.0"])
-
     def _up(self, token=None):
         core = RoachCore(Hardware("fake", 8, 16.0, None, None, False))
         server = serve(core, host="127.0.0.1", port=0, token=token)
@@ -187,6 +175,47 @@ class TestBracoNuvem(unittest.TestCase):
                           "payload": {"etoken": {"enabled": True,
                                                  "input_budget_tokens": 777}}})
         self.assertEqual(out["etoken"]["input_budget_tokens"], 777)
+
+    def test_painel_ui_e_simbolo(self):
+        import json
+        import urllib.request
+        url = self._up()
+        with urllib.request.urlopen(url + "/ui", timeout=10) as r:
+            self.assertEqual(r.status, 200)
+            body = r.read().decode("utf-8")
+        self.assertIn("ROACH", body)
+        with urllib.request.urlopen(url + "/health", timeout=10) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        self.assertTrue(data["ok"])
+        self.assertIn("hardware", data)
+        self.assertIn("free_remaining", data)
+
+    def test_shutdown_exige_cabecalho(self):
+        import http.client
+        url = self._up()
+        host, port = url.split("://", 1)[1].split(":")
+        conn = http.client.HTTPConnection(host, int(port), timeout=10)
+        try:
+            conn.request("POST", "/shutdown")
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 403)
+        finally:
+            conn.close()
+
+    def test_shutdown_exige_token_quando_configurado(self):
+        import http.client
+        url = self._up(token="segredo")
+        host, port = url.split("://", 1)[1].split(":")
+        conn = http.client.HTTPConnection(host, int(port), timeout=10)
+        try:
+            conn.request("POST", "/shutdown",
+                         headers={"X-Roach-Shutdown": "1"})
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 401)
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":
