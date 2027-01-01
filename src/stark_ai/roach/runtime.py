@@ -104,6 +104,10 @@ class RoachRuntime:
         """Braco treinador: validate/plan/create_job/list_jobs/run_job (ver trainer.py)."""
         return self._call(P.TRAIN, payload)
 
+    def sentinel(self, payload: dict) -> dict:
+        """CyberCoder Enterprise: analisa logs do proprio cliente e recomenda contencao (ver sentinel.py)."""
+        return self._call(P.SENTINEL, payload)
+
     def guardian_audit(self, path: str, apply_fixes: bool = False) -> dict:
         """Roach Guardian: audita codigo a procura de falhas de seguranca.
 

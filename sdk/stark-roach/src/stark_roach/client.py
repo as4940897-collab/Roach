@@ -240,6 +240,10 @@ class RoachClient:
         """Braco treinador do Roach (admin no gateway): validate/plan/create_job/list_jobs/run_job."""
         return self._call("TRAIN", payload)
 
+    def sentinel(self, payload: dict) -> dict:
+        """CyberCoder Enterprise (admin): analyze/list_incidents/get_incident/set_status sobre logs do cliente."""
+        return self._call("SENTINEL", payload)
+
     def guardian_audit(self, path: str, apply_fixes: bool = False) -> dict:
         """Roach Guardian: audita codigo (arquivo/pasta) por falhas de seguranca.
 

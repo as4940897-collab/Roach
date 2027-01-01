@@ -7,7 +7,7 @@ Roach (orcamento, termica, e-token) dos dois lados.
 Seguranca e operacao:
 - padrao: bind em 127.0.0.1 (uso local). Expor exige token de admin, licenca
   com server_allowed e TLS (cert/key) ou proxy TLS declarado;
-- admin (CONFIG, SHUTDOWN, DIAGNOSE, GUARDIAN, TRAIN, register_models) x clientes/tenants
+- admin (CONFIG, SHUTDOWN, DIAGNOSE, GUARDIAN, TRAIN, SENTINEL, register_models) x clientes/tenants
   (HELLO, INFER, EMBED, STATUS, WARM, WEB_SEARCH) com chave propria por
   tenant e cota diaria persistida (tenants.py);
 - register_models via gateway exige ROACH_MODEL_ROOTS definido no servidor;

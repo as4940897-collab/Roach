@@ -655,6 +655,8 @@ class RoachCore:
                 return self._resp(msg, True, self.guardian(payload))
             if type_ == P.TRAIN:
                 return self._resp(msg, True, self.trainer(payload))
+            if type_ == P.SENTINEL:
+                return self._resp(msg, True, self.sentinel(payload))
             return self._resp(msg, False, {"error": f"tipo Roach desconhecido: {type_}"})
         except Exception as e:  # erro vira mensagem, nunca derruba o nucleo
             return self._resp(msg, False, {"error": f"{type(e).__name__}: {e}"})
@@ -755,6 +757,42 @@ class RoachCore:
                      f"em {s.get('files_audited', 0)} arquivo(s)",
                      {"summary": s})
         return result
+
+    def sentinel(self, payload: dict) -> dict:
+        """CyberCoder Enterprise: incidentes a partir dos logs do PROPRIO cliente.
+
+        Acoes: analyze {path, save?, config?} | list_incidents {status?} |
+        get_incident {id} | set_status {id, status}. So recomenda contencao
+        no perimetro proprio (aprovacao humana); nunca ataca terceiros.
+        Tipo admin-only no gateway.
+        """
+        from .sentinel import (SentinelError, SentinelStore, analyze_events)
+        action = str(payload.get("action") or "").strip().lower()
+        store = getattr(self, "_sentinel_store", None)
+        if store is None:
+            store = self._sentinel_store = SentinelStore()
+        try:
+            if action == "analyze":
+                path = str(payload.get("path") or payload.get("events") or "").strip()
+                if not path:
+                    raise ValueError("SENTINEL analyze exige path (eventos.jsonl do cliente)")
+                report = analyze_events(path, config=payload.get("config") or None)
+                if payload.get("save"):
+                    store.save_incidents(report["incidents"])
+                return {"action": action, "report": report}
+            if action == "list_incidents":
+                return {"action": action,
+                        "incidents": store.list(str(payload.get("status") or ""))}
+            if action == "get_incident":
+                return {"action": action, "incident": store.get(str(payload.get("id") or ""))}
+            if action == "set_status":
+                return {"action": action,
+                        "incident": store.set_status(str(payload.get("id") or ""),
+                                                     str(payload.get("status") or ""))}
+        except SentinelError as e:
+            raise ValueError(str(e)) from e
+        raise ValueError(f"SENTINEL acao desconhecida: {action!r} "
+                         "(use analyze|list_incidents|get_incident|set_status)")
 
     def trainer(self, payload: dict) -> dict:
         """Braco TREINADOR: valida dataset, monta receita e registra jobs de treino.
