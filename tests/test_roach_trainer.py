@@ -16,7 +16,8 @@ from stark_ai.roach.core import RoachCore                    # noqa: E402
 from stark_ai.roach.runtime import RoachRuntime              # noqa: E402
 from stark_ai.roach.trainer import (TrainerError, TrainerStore,  # noqa: E402
                                     build_plan, estimate_steps,
-                                    validate_dataset)
+                                    list_checkpoints, preflight,
+                                    prepare_dataset, validate_dataset)
 
 
 def _ds(path: Path, n: int = 24) -> Path:
@@ -64,6 +65,83 @@ class TestValidacaoEPlano(unittest.TestCase):
             self.assertIn("--data", plan["command"])
 
 
+class _FakeProc:
+    def __init__(self, rc=None):
+        self._rc = rc
+        self.pid = 777
+        self.terminated = False
+
+    def poll(self):
+        return self._rc
+
+    def terminate(self):
+        self.terminated = True
+        self._rc = -15
+
+    def wait(self, timeout=None):
+        return self._rc
+
+    def kill(self):
+        self._rc = -9
+
+
+class TestPreparePreflight(unittest.TestCase):
+    def test_prepare_dedup_split_deterministico(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = _ds(Path(td) / "d.jsonl", 20)
+            lines = p.read_text(encoding="utf-8").splitlines()
+            lines.append(lines[0])  # duplicado
+            lines.append("{quebrado")
+            p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            orig = p.read_bytes()
+            r1 = prepare_dataset(p, holdout_frac=0.25, seed=42)
+            r2 = prepare_dataset(p, holdout_frac=0.25, seed=42)
+            self.assertEqual(r1["train"] + r1["holdout"], 20)
+            self.assertEqual(r1["holdout"], 5)
+            self.assertEqual(r1["duplicates_removed"], 1)
+            self.assertEqual(r1["invalid_total"], 1)
+            self.assertEqual(r1["train_sha256"], r2["train_sha256"])  # deterministico
+            self.assertEqual(p.read_bytes(), orig)  # fonte intacto
+            train_rows = [json.loads(l) for l in
+                          Path(r1["train_path"]).read_text(encoding="utf-8").splitlines()]
+            self.assertTrue(all(len(r["messages"]) == 2 for r in train_rows))
+
+    def test_prepare_recusa_poucas_linhas(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = _ds(Path(td) / "d.jsonl", 1)
+            with self.assertRaises(TrainerError):
+                prepare_dataset(p)
+
+    def test_preflight_estrutura(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = _ds(Path(td) / "d.jsonl", 16)
+            base = Path(td) / "base"; base.mkdir()
+            r = preflight(p, base=str(base))
+            names = {c["name"]: c["status"] for c in r["checks"]}
+            self.assertEqual(names["dataset"], "ok")
+            self.assertEqual(names["script"], "ok")
+            self.assertEqual(names["base"], "ok")
+            self.assertIn(names["gpu"], ("ok", "warn"))
+            self.assertTrue(r["ready"])
+            self.assertEqual(r["plan"]["total_steps"], 4)
+            r2 = preflight("Z:/nao/existe.jsonl")
+            self.assertFalse(r2["ready"])
+            self.assertEqual(r2["checks"][0]["status"], "fail")
+
+    def test_list_checkpoints(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "adapters"; out.mkdir()
+            for name in ("checkpoint-62", "checkpoint-31", "final"):
+                d = out / name; d.mkdir()
+                if name.startswith("checkpoint"):
+                    (d / "adapter_config.json").write_text("{}", encoding="utf-8")
+            ck = list_checkpoints(out)
+            self.assertEqual([c["step"] for c in ck], [31, 62, None])
+            self.assertTrue(ck[1]["has_adapter_config"])
+            with self.assertRaises(TrainerError):
+                list_checkpoints(Path(td) / "nada")
+
+
 class TestJobs(unittest.TestCase):
     def test_crud_dryrun_e_execute_mockado(self):
         with tempfile.TemporaryDirectory() as td:
@@ -90,6 +168,44 @@ class TestJobs(unittest.TestCase):
                 store.set_status(job["id"], "inventado")
             with self.assertRaises(TrainerError):
                 store.get("job-fantasma")
+
+    def test_status_progresso_poll_e_cancel(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = TrainerStore(Path(td) / "jobs.json")
+            p = _ds(Path(td) / "d.jsonl", 8)
+            job = store.create_job(build_plan(p), label="monitor")
+            log = Path(td) / "train.log"
+            log.write_text(
+                "dataset: 8 exemplos | seq<=1024\n"
+                "{'loss': 1.2345, 'epoch': 0.5}\n"
+                " 20%|██        | 1/5 [00:10<00:40]\n"
+                "[termico] GPU a 85°C > 80°C — pausando ate <72°C\n", encoding="utf-8")
+            job["log"] = str(log)
+            store.set_status(job["id"], "running")
+            store._procs[job["id"]] = _FakeProc(rc=None)
+            st = store.job_status(job["id"])
+            self.assertTrue(st["running"])
+            self.assertEqual(st["progress"]["loss"], 1.2345)
+            self.assertEqual(st["progress"]["epoch"], 0.5)
+            self.assertEqual(st["progress"]["step"], 1)
+            self.assertEqual(st["progress"]["total_steps_log"], 5)
+            self.assertEqual(st["progress"]["percent"], 20.0)
+            self.assertEqual(st["progress"]["thermal_pauses"], 1)
+            with self.assertRaises(TrainerError):  # ja rodando: nao relanca
+                store.run_job(job["id"])
+            fake = _FakeProc(rc=None)
+            store._procs[job["id"]] = fake
+            cancelled = store.cancel_job(job["id"])
+            self.assertEqual(cancelled["status"], "cancelled")
+            self.assertTrue(fake.terminated)
+            with self.assertRaises(TrainerError):
+                store.cancel_job(job["id"])
+            # poll vira done/failed sozinho
+            job2 = store.create_job(build_plan(p), label="fim")
+            store.set_status(job2["id"], "running")
+            store._procs[job2["id"]] = _FakeProc(rc=0)
+            self.assertEqual(store.job_status(job2["id"])["job"]["status"], "done")
+            self.assertEqual(store.get(job2["id"])["exit_code"], 0)
 
 
 class TestTrainerNoNucleo(unittest.TestCase):
@@ -130,6 +246,36 @@ class TestTrainerNoNucleo(unittest.TestCase):
             r = core.handle({"v": 1, "id": 5, "type": P.TRAIN,
                              "payload": {"action": "list_jobs"}})
             self.assertEqual(len(r["payload"]["jobs"]), 1)
+
+    def test_handle_prepare_preflight_status_cancel_checkpoints(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = _ds(Path(td) / "d.jsonl", 20)
+            core = self._core(td)
+            r = core.handle({"v": 1, "id": 1, "type": P.TRAIN,
+                             "payload": {"action": "prepare", "dataset": str(p),
+                                         "holdout_frac": 0.2}})
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(r["payload"]["prepared"]["holdout"], 4)
+            out_adapters = Path(td) / "ad"; ck = out_adapters / "checkpoint-31"
+            ck.mkdir(parents=True); (ck / "adapter_config.json").write_text("{}", encoding="utf-8")
+            r = core.handle({"v": 1, "id": 2, "type": P.TRAIN,
+                             "payload": {"action": "checkpoints", "path": str(out_adapters)}})
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(r["payload"]["checkpoints"][0]["step"], 31)
+            r = core.handle({"v": 1, "id": 3, "type": P.TRAIN,
+                             "payload": {"action": "create_job", "dataset": str(p)}})
+            jid = r["payload"]["job"]["id"]
+            r = core.handle({"v": 1, "id": 4, "type": P.TRAIN,
+                             "payload": {"action": "job_status", "id": jid}})
+            self.assertTrue(r["ok"], r)
+            self.assertFalse(r["payload"]["running"])
+            r = core.handle({"v": 1, "id": 5, "type": P.TRAIN,
+                             "payload": {"action": "cancel_job", "id": jid}})
+            self.assertEqual(r["payload"]["job"]["status"], "cancelled")
+            r = core.handle({"v": 1, "id": 6, "type": P.TRAIN,
+                             "payload": {"action": "preflight", "dataset": str(p)}})
+            self.assertTrue(r["ok"], r)
+            self.assertIn("checks", r["payload"]["preflight"])
 
     def test_handle_erros_legiveis(self):
         with tempfile.TemporaryDirectory() as td:

@@ -759,12 +759,17 @@ class RoachCore:
     def trainer(self, payload: dict) -> dict:
         """Braco TREINADOR: valida dataset, monta receita e registra jobs de treino.
 
-        Acoes: validate {path} | plan {dataset, base?, epochs?, lr?, seq?, out?} |
+        Acoes: validate {path} | prepare {dataset, out_dir?, holdout_frac?, seed?} |
+        preflight {dataset, base?, epochs?, lr?, seq?, out?} |
+        plan {dataset, base?, epochs?, lr?, seq?, out?} |
         create_job {dataset..., label?} | list_jobs {} |
-        run_job {id, execute?} | set_status {id, status}. Tipo admin-only no
-        gateway. Executar treino de verdade so com execute=True explicito.
+        run_job {id, execute?} | job_status/status {id, tail?} |
+        tail_log {id, lines?} | cancel_job {id} |
+        checkpoints {path|out|id} | set_status {id, status}. Tipo admin-only
+        no gateway. Executar treino so com execute=True explicito.
         """
         from .trainer import (TrainerError, TrainerStore, build_plan,
+                              list_checkpoints, preflight, prepare_dataset,
                               validate_dataset)
         action = str(payload.get("action") or "").strip().lower()
         try:
@@ -773,6 +778,28 @@ class RoachCore:
                 if not path:
                     raise ValueError("TRAIN validate exige path/dataset")
                 return {"action": action, "report": validate_dataset(path)}
+            if action == "prepare":
+                dataset = str(payload.get("dataset") or payload.get("path") or "").strip()
+                if not dataset:
+                    raise ValueError("TRAIN prepare exige dataset")
+                return {"action": action,
+                        "prepared": prepare_dataset(
+                            dataset, out_dir=payload.get("out_dir") or payload.get("out"),
+                            holdout_frac=float(payload.get("holdout_frac")
+                                               if payload.get("holdout_frac") is not None
+                                               else (payload.get("holdout") or 0.15)),
+                            seed=int(payload.get("seed") or 42))}
+            if action == "preflight":
+                dataset = str(payload.get("dataset") or payload.get("path") or "").strip()
+                if not dataset:
+                    raise ValueError("TRAIN preflight exige dataset")
+                return {"action": action,
+                        "preflight": preflight(
+                            dataset, base=payload.get("base"),
+                            out=payload.get("out"),
+                            epochs=float(payload.get("epochs") or 2.0),
+                            lr=float(payload.get("lr") or 5e-5),
+                            seq=int(payload.get("seq") or 1024))}
             if action == "plan":
                 dataset = str(payload.get("dataset") or payload.get("path") or "").strip()
                 if not dataset:
@@ -806,14 +833,38 @@ class RoachCore:
                 result = store.run_job(str(payload.get("id") or ""),
                                        execute=bool(payload.get("execute")))
                 return {"action": action, **result}
+            if action in ("job_status", "status"):
+                return {"action": action,
+                        **store.job_status(str(payload.get("id") or ""),
+                                           tail=int(payload.get("tail") or 30))}
+            if action == "tail_log":
+                return {"action": action,
+                        **store.tail_log(str(payload.get("id") or ""),
+                                         lines=int(payload.get("lines") or payload.get("tail") or 50))}
+            if action == "cancel_job":
+                job = store.cancel_job(str(payload.get("id") or ""))
+                self._notify("warn", "Roach Treinador: job cancelado",
+                             f"{job['id']}", {"job_id": job["id"]})
+                return {"action": action, "job": job}
+            if action == "checkpoints":
+                ref = str(payload.get("path") or payload.get("out")
+                          or payload.get("id") or "").strip()
+                if not ref:
+                    raise ValueError("TRAIN checkpoints exige path/out (ou id de job)")
+                try:
+                    ref = store.get(ref).get("out") or ref
+                except Exception:
+                    pass  # nao e' id de job: usa como caminho
+                return {"action": action, "checkpoints": list_checkpoints(ref)}
             if action == "set_status":
                 job = store.set_status(str(payload.get("id") or ""),
                                        str(payload.get("status") or ""))
                 return {"action": action, "job": job}
         except TrainerError as e:
             raise ValueError(str(e)) from e
-        raise ValueError(f"TRAIN acao desconhecida: {action!r} "
-                         "(use validate|plan|create_job|list_jobs|run_job|set_status)")
+        raise ValueError(f"TRAIN acao desconhecida: {action!r} (use validate|prepare|"
+                         "preflight|plan|create_job|list_jobs|run_job|job_status|"
+                         "tail_log|cancel_job|checkpoints|set_status)")
 
     def _status(self) -> dict:
         hw = self._hardware()

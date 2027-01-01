@@ -10,17 +10,28 @@ o runtime nunca dispara GPU sozinho por padrao.
 Uso no nucleo: tipo TRAIN (admin-only no gateway). Direto:
     python -m stark_ai.roach.trainer validate <dataset.jsonl>
     python -m stark_ai.roach.trainer plan --dataset <jsonl> [--epochs 2 --lr 5e-5]
+    python -m stark_ai.roach.trainer prepare <dataset.jsonl> [--holdout 0.15]
+    python -m stark_ai.roach.trainer preflight --dataset <jsonl>
+
+Ciclo completo do braco: prepare (dedup + split treino/holdout) ->
+preflight (script/base/python/GPU/out) -> plan/create_job -> run_job
+(dry-run padrao) -> job_status/tail_log (progresso do log HF) ->
+cancel_job -> checkpoints (selecao pela avaliacao, nunca o ultimo padrao).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
+import random
+import re
+import shutil
 import subprocess
 import sys
 import threading
 import uuid
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 MAX_DATASET_BYTES = 64_000_000
@@ -147,6 +158,175 @@ def build_plan(dataset: str | os.PathLike, base: str | None = None,
     }
 
 
+def _canonical_rows(path: str | os.PathLike) -> tuple[list[dict], dict]:
+    """Le o JSONL e devolve linhas canonicas [user, assistant] unicas (1a ocorrencia)."""
+    p = Path(path)
+    if not p.is_file():
+        raise TrainerError(f"dataset nao encontrado: {p}")
+    if p.stat().st_size > MAX_DATASET_BYTES:
+        raise TrainerError(f"dataset grande demais (>{MAX_DATASET_BYTES} bytes): {p.name}")
+    rows: list[dict] = []
+    seen: set[str] = set()
+    invalid = duplicates = 0
+    for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except Exception:
+            invalid += 1
+            continue
+        ua = _user_assistant(row) if isinstance(row, dict) else None
+        if ua is None or not ua[0] or not ua[1]:
+            invalid += 1
+            continue
+        key = " ".join(ua[0].lower().split())
+        if key in seen:
+            duplicates += 1
+            continue
+        seen.add(key)
+        rows.append({"messages": [{"role": "user", "content": ua[0]},
+                                  {"role": "assistant", "content": ua[1]}]})
+    return rows, {"invalid_total": invalid, "duplicates_removed": duplicates}
+
+
+def prepare_dataset(path: str | os.PathLike, out_dir: str | os.PathLike | None = None,
+                    holdout_frac: float = 0.15, seed: int = 42) -> dict:
+    """Prepara o treino: deduplica, embaralha (seed fixa) e separa treino/holdout.
+
+    Escreve train.jsonl e holdout.jsonl canonicos em out_dir (padrao:
+    <dataset>_prepared ao lado do fonte). Nunca sobrescreve o arquivo fonte.
+    """
+    src = Path(path)
+    rows, stats = _canonical_rows(src)
+    if len(rows) < 2:
+        raise TrainerError(f"dataset com {len(rows)} linha(s) unica(s): "
+                           "prepare exige ao menos 2 para separar treino/holdout")
+    frac = min(0.9, max(0.0, float(holdout_frac)))
+    shuffled = list(rows)
+    random.Random(int(seed)).shuffle(shuffled)
+    n_hold = int(round(len(shuffled) * frac)) if frac > 0 else 0
+    n_hold = min(max(1, n_hold), len(shuffled) - 1) if frac > 0 else 0
+    holdout, train = shuffled[:n_hold], shuffled[n_hold:]
+    dest = Path(out_dir) if out_dir else src.parent / f"{src.stem}_prepared"
+    dest.mkdir(parents=True, exist_ok=True)
+    train_path, hold_path = dest / "train.jsonl", dest / "holdout.jsonl"
+    for target in (train_path, hold_path):
+        if target.resolve() == src.resolve():
+            raise TrainerError(f"out_dir sobrescreveria o dataset fonte: {target}")
+    train_path.write_text(
+        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in train), encoding="utf-8")
+    hold_path.write_text(
+        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in holdout), encoding="utf-8")
+    return {
+        "ok": True,
+        "source": str(src),
+        "out_dir": str(dest),
+        "train_path": str(train_path),
+        "holdout_path": str(hold_path),
+        "rows_in": stats["invalid_total"] + stats["duplicates_removed"] + len(rows),
+        "valid": len(rows),
+        "invalid_total": stats["invalid_total"],
+        "duplicates_removed": stats["duplicates_removed"],
+        "train": len(train),
+        "holdout": len(holdout),
+        "holdout_frac": frac,
+        "seed": int(seed),
+        "train_sha256": hashlib.sha256(train_path.read_bytes()).hexdigest(),
+    }
+
+
+def preflight(dataset: str | os.PathLike, base: str | None = None,
+              out: str | None = None, epochs: float = 2.0, lr: float = 5e-5,
+              seq: int = 1024) -> dict:
+    """Checagem completa antes de treinar (script, base, python, GPU, saida).
+
+    Nao executa treino nem carrega modelo: so filesystem + which(nvidia-smi).
+    """
+    checks: list[dict] = []
+
+    def add(name: str, ok: bool, detail: str, warn_only: bool = False) -> None:
+        checks.append({"name": name,
+                       "status": "ok" if ok else ("warn" if warn_only else "fail"),
+                       "detail": detail})
+
+    try:
+        plan = build_plan(dataset, base=base, epochs=epochs, lr=lr, seq=seq, out=out)
+    except TrainerError as e:
+        return {"ready": False,
+                "checks": [{"name": "dataset", "status": "fail", "detail": str(e)}],
+                "plan": None}
+    rep = plan["report"]
+    add("dataset", rep["valid"] > 0,
+        f"{rep['valid']} validas, {rep['duplicates']} duplicadas, "
+        f"{rep['invalid_total']} invalidas",
+        warn_only=rep["duplicates"] > 0 or rep["invalid_total"] > 0)
+    add("script", plan["script_found"],
+        "scripts/train_qlora.py encontrado" if plan["script_found"]
+        else "scripts/train_qlora.py ausente (pacote so-runtime nao treina)")
+    base_path = Path(plan["base"])
+    add("base", base_path.is_dir(), f"base em {base_path}")
+    from ..config import ROOT
+    venv_py = ROOT / ".venv-train" / "Scripts" / "python.exe"
+    add("python_treino", venv_py.is_file(),
+        f"{venv_py} disponivel" if venv_py.is_file()
+        else f"sem .venv-train (fallback: {sys.executable})", warn_only=True)
+    smi = shutil.which("nvidia-smi")
+    add("gpu", bool(smi), f"nvidia-smi: {smi}" if smi
+        else "nvidia-smi nao encontrado: treino com GPU tende a falhar aqui",
+        warn_only=True)
+    out_path = Path(plan["out"])
+    ancestor = out_path if out_path.is_dir() else out_path.parent
+    while not ancestor.exists() and ancestor.parent != ancestor:
+        ancestor = ancestor.parent
+    add("saida", os.access(ancestor, os.W_OK),
+        f"saida {out_path} (ancestral gravavel: {ancestor})", warn_only=True)
+    return {
+        "ready": all(c["status"] != "fail" for c in checks),
+        "checks": checks,
+        "plan": {"dataset": plan["dataset"], "base": plan["base"],
+                 "out": plan["out"], "epochs": plan["epochs"], "lr": plan["lr"],
+                 "seq": plan["seq"], "total_steps": plan["total_steps"],
+                 "steps_per_epoch": plan["steps_per_epoch"],
+                 "save_steps": plan["save_steps"],
+                 "thermal": plan["thermal"], "script_found": plan["script_found"],
+                 "report": rep},
+    }
+
+
+_CKPT_RE = re.compile(r"checkpoint-(\d+)")
+
+
+def list_checkpoints(out: str | os.PathLike) -> list[dict]:
+    """Lista checkpoints de um diretorio de saida (selecao pela avaliacao)."""
+    root = Path(out)
+    if not root.is_dir():
+        raise TrainerError(f"diretorio de checkpoints nao encontrado: {root}")
+    items: list[dict] = []
+    for child in root.iterdir():
+        if not child.is_dir():
+            continue
+        m = _CKPT_RE.search(child.name)
+        size = 0
+        for dirpath, _dirs, files in os.walk(child):
+            for f in files:
+                try:
+                    size += os.path.getsize(os.path.join(dirpath, f))
+                except OSError:
+                    pass
+        try:
+            modified = datetime.fromtimestamp(child.stat().st_mtime).isoformat(timespec="seconds")
+        except OSError:
+            modified = None
+        items.append({
+            "name": child.name, "path": str(child),
+            "step": int(m.group(1)) if m else None,
+            "has_adapter_config": (child / "adapter_config.json").is_file(),
+            "size_bytes": size, "modified": modified,
+        })
+    return sorted(items, key=lambda c: (c["step"] is None, c["step"] or 0, c["name"]))
+
+
 class TrainerStore:
     """Registro duravel de jobs de treino (data/trainer_jobs.json)."""
 
@@ -193,22 +373,46 @@ class TrainerStore:
             "script_found": bool(plan.get("script_found")),
             "log": None,
             "pid": None,
+            "exit_code": None,
         }
         with self._lock:
             self._jobs[job["id"]] = job
             self._save()
         return job
 
+    def _maybe_finish(self, job: dict) -> dict:
+        """Se o processo do job terminou, promove running -> done/failed."""
+        if job.get("status") != "running":
+            return job
+        proc = self._procs.get(job["id"])
+        if proc is None:
+            return job
+        try:
+            rc = proc.poll()
+        except Exception:
+            return job
+        if not isinstance(rc, int):  # None = rodando; mocks nao-int ignorados
+            return job
+        job["status"] = "done" if rc == 0 else "failed"
+        job["exit_code"] = rc
+        job["updated_at"] = date.today().isoformat()
+        with self._lock:
+            self._save()
+        return job
+
+    refresh = _maybe_finish
+
     def get(self, ref: str) -> dict:
         ref = str(ref).strip().lower()
         for jid, job in self._jobs.items():
             if jid.lower() == ref or jid.lower().startswith(ref):
-                return job
+                return self._maybe_finish(job)
         raise TrainerError(f"job nao encontrado: {ref!r}")
 
     def list(self) -> list[dict]:
         with self._lock:
-            return sorted(self._jobs.values(), key=lambda j: (j["created_at"], j["id"]))
+            jobs = sorted(self._jobs.values(), key=lambda j: (j["created_at"], j["id"]))
+        return [self._maybe_finish(j) for j in jobs]
 
     def set_status(self, ref: str, status: str) -> dict:
         status = str(status).strip().lower()
@@ -224,6 +428,8 @@ class TrainerStore:
     def run_job(self, ref: str, execute: bool = False) -> dict:
         """Monta o comando; so executa (treino real/GPU) com execute=True explicito."""
         job = self.get(ref)
+        if job.get("status") == "running":
+            raise TrainerError(f"job {job['id']} ja esta running (pid {job.get('pid')})")
         cmd = list(job.get("command") or [])
         if not cmd:
             raise TrainerError(f"job {job['id']} sem comando montado")
@@ -254,6 +460,75 @@ class TrainerStore:
                 "log": str(log_path)}
 
 
+    _LOSS_RE = re.compile(r"['\"]loss['\"]\s*:\s*([0-9]*\.?[0-9]+)")
+    _EPOCH_RE = re.compile(r"['\"]epoch['\"]\s*:\s*([0-9]*\.?[0-9]+)")
+    _STEP_RE = re.compile(r"(\d+)\s*/\s*(\d+)")
+
+    def tail_log(self, ref: str, lines: int = 50) -> dict:
+        job = self.get(ref)
+        n = max(1, min(500, int(lines or 50)))
+        path = job.get("log")
+        tail: list[str] = []
+        if path and Path(path).is_file():
+            tail = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()[-n:]
+        return {"job_id": job["id"], "log": path, "log_exists": bool(path and Path(path).is_file()),
+                "tail": tail}
+
+    def job_status(self, ref: str, tail: int = 30) -> dict:
+        """Status atual (com poll do processo) + progresso parseado do log HF."""
+        job = self.get(ref)
+        info = self.tail_log(job["id"], lines=tail)
+        text = "\n".join(info["tail"])
+
+        def last_float(rx):
+            vals = rx.findall(text)
+            return float(vals[-1]) if vals else None
+
+        steps = self._STEP_RE.findall(text)
+        step, total = (int(steps[-1][0]), int(steps[-1][1])) if steps else (None, None)
+        return {
+            "job": job,
+            "running": job.get("status") == "running",
+            "exit_code": job.get("exit_code"),
+            "progress": {
+                "loss": last_float(self._LOSS_RE),
+                "epoch": last_float(self._EPOCH_RE),
+                "step": step,
+                "total_steps_log": total,
+                "planned_steps": job.get("total_steps"),
+                "percent": round(100.0 * step / total, 1) if step is not None and total else None,
+                "thermal_pauses": text.count("[termico]"),
+            },
+            "log": info["log"],
+            "log_exists": info["log_exists"],
+            "log_tail": info["tail"],
+        }
+
+    def cancel_job(self, ref: str) -> dict:
+        job = self.get(ref)
+        if job.get("status") in ("done", "failed", "cancelled"):
+            raise TrainerError(f"job {job['id']} ja esta {job['status']}: nada a cancelar")
+        proc = self._procs.get(job["id"])
+        if proc is not None and job.get("status") == "running":
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except Exception:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+        job["status"] = "cancelled"
+        job["updated_at"] = date.today().isoformat()
+        with self._lock:
+            self._save()
+        return job
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI: validate <dataset.jsonl> | plan --dataset <jsonl> [--epochs N --lr X]"""
     import argparse
@@ -270,12 +545,34 @@ def main(argv: list[str] | None = None) -> int:
     p_plan.add_argument("--epochs", type=float, default=2.0)
     p_plan.add_argument("--lr", type=float, default=5e-5)
     p_plan.add_argument("--seq", type=int, default=1024)
+    p_prep = sub.add_parser("prepare", help="deduplica e separa treino/holdout")
+    p_prep.add_argument("dataset")
+    p_prep.add_argument("--out-dir", default=None)
+    p_prep.add_argument("--holdout", type=float, default=0.15)
+    p_prep.add_argument("--seed", type=int, default=42)
+    p_pre = sub.add_parser("preflight", help="checa dataset/script/base/python/GPU/saida")
+    p_pre.add_argument("--dataset", required=True)
+    p_pre.add_argument("--base", default=None)
+    p_pre.add_argument("--out", default=None)
+    p_pre.add_argument("--epochs", type=float, default=2.0)
+    p_pre.add_argument("--lr", type=float, default=5e-5)
+    p_pre.add_argument("--seq", type=int, default=1024)
     args = ap.parse_args(argv)
     try:
         if args.cmd == "validate":
             report = validate_dataset(args.dataset)
             print(json.dumps(report, ensure_ascii=False, indent=2))
             return 0 if report["ok"] else 1
+        if args.cmd == "prepare":
+            result = prepare_dataset(args.dataset, out_dir=args.out_dir,
+                                     holdout_frac=args.holdout, seed=args.seed)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+        if args.cmd == "preflight":
+            result = preflight(args.dataset, base=args.base, out=args.out,
+                                epochs=args.epochs, lr=args.lr, seq=args.seq)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0 if result["ready"] else 1
         plan = build_plan(args.dataset, base=args.base, out=args.out,
                           epochs=args.epochs, lr=args.lr, seq=args.seq)
         print(json.dumps({k: v for k, v in plan.items() if k != "report"},
