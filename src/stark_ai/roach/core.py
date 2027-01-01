@@ -657,6 +657,8 @@ class RoachCore:
                 return self._resp(msg, True, self.trainer(payload))
             if type_ == P.SENTINEL:
                 return self._resp(msg, True, self.sentinel(payload))
+            if type_ == P.DRAWER:
+                return self._resp(msg, True, self.drawer(payload))
             return self._resp(msg, False, {"error": f"tipo Roach desconhecido: {type_}"})
         except Exception as e:  # erro vira mensagem, nunca derruba o nucleo
             return self._resp(msg, False, {"error": f"{type(e).__name__}: {e}"})
@@ -757,6 +759,50 @@ class RoachCore:
                      f"em {s.get('files_audited', 0)} arquivo(s)",
                      {"summary": s})
         return result
+
+    def _drawer_store(self):
+        store = getattr(self, "_drawers", None)
+        if store is None:
+            from .drawers import DrawerStore
+            store = self._drawers = DrawerStore()
+        return store
+
+    def drawer(self, payload: dict) -> dict:
+        """Gavetas neurais: conteudo compactado local, aberto so sob demanda.
+
+        Acoes: put {content|path, label?, tags?} | open {id} |
+        search {query, limit?} | list {} | stats {}. Admin-only no gateway.
+        """
+        from pathlib import Path as _P
+        from .drawers import DrawerError
+        action = str(payload.get("action") or "").strip().lower()
+        store = self._drawer_store()
+        try:
+            if action == "put":
+                content = payload.get("content")
+                if content is None and payload.get("path"):
+                    content = _P(str(payload["path"])).read_text(
+                        encoding="utf-8", errors="replace")
+                if content is None:
+                    raise ValueError("DRAWER put exige content ou path")
+                return {"action": action,
+                        "drawer": store.put(str(content),
+                                            label=str(payload.get("label") or ""),
+                                            tags=list(payload.get("tags") or []))}
+            if action == "open":
+                return {"action": action, **store.open(str(payload.get("id") or ""))}
+            if action == "search":
+                return {"action": action,
+                        "results": store.search(str(payload.get("query") or ""),
+                                                limit=int(payload.get("limit") or 5))}
+            if action == "list":
+                return {"action": action, "drawers": store.list(), "stats": store.stats()}
+            if action == "stats":
+                return {"action": action, "stats": store.stats()}
+        except DrawerError as e:
+            raise ValueError(str(e)) from e
+        raise ValueError(f"DRAWER acao desconhecida: {action!r} "
+                         "(use put|open|search|list|stats)")
 
     def sentinel(self, payload: dict) -> dict:
         """CyberCoder Enterprise: incidentes a partir dos logs do PROPRIO cliente.
@@ -1062,7 +1108,8 @@ class RoachCore:
         if et_cfg.get("enabled") or et_cfg.get("shadow"):
             budget = et_cfg.get("input_budget_tokens") or int(ctx_tokens * 0.5)
             candidate, stats = etoken_compress(
-                messages, int(budget), keep_recent=int(et_cfg.get("keep_recent", 2)))
+                messages, int(budget), keep_recent=int(et_cfg.get("keep_recent", 2)),
+                drawer_store=None if et_cfg.get("shadow") else self._drawer_store())
             shadow_mode = bool(et_cfg.get("shadow"))
             if shadow_mode:
                 s = self._etoken_shadow

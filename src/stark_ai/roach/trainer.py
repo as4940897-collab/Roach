@@ -460,8 +460,8 @@ class TrainerStore:
                 "log": str(log_path)}
 
 
-    _LOSS_RE = re.compile(r"['\"]loss['\"]\s*:\s*([0-9]*\.?[0-9]+)")
-    _EPOCH_RE = re.compile(r"['\"]epoch['\"]\s*:\s*([0-9]*\.?[0-9]+)")
+    _LOSS_RE = re.compile(r"['\"]loss['\"]\s*:\s*['\"]?([0-9]*\.?[0-9]+)")
+    _EPOCH_RE = re.compile(r"['\"]epoch['\"]\s*:\s*['\"]?([0-9]*\.?[0-9]+)")
     _STEP_RE = re.compile(r"(\d+)\s*/\s*(\d+)")
 
     def tail_log(self, ref: str, lines: int = 50) -> dict:

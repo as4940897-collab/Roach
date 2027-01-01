@@ -37,6 +37,8 @@ class FakeTransport:
             return {"action": "validate", "report": {"ok": True, "valid": 3}}
         if t == "SENTINEL":
             return {"action": "analyze", "report": {"summary": {"total": 1}}}
+        if t == "DRAWER":
+            return {"action": "search", "results": [{"id": "drawer-abc"}]}
         return {}
 
     def close(self):
@@ -97,6 +99,15 @@ class TestFakeTransport(unittest.TestCase):
         out = rk.sentinel({"action": "analyze", "path": "logs/eventos.jsonl"})
         self.assertEqual(out["report"]["summary"]["total"], 1)
         self.assertEqual(tp.calls[-1]["type"], "SENTINEL")
+        rk.close()
+
+    def test_drawer_payload(self):
+        from stark_roach import RoachClient
+        tp = FakeTransport()
+        rk = RoachClient(transport=tp)
+        out = rk.drawer({"action": "search", "query": "backup"})
+        self.assertEqual(out["results"][0]["id"], "drawer-abc")
+        self.assertEqual(tp.calls[-1]["type"], "DRAWER")
         rk.close()
 
 

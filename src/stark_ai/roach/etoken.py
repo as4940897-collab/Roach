@@ -159,12 +159,17 @@ def _compress_text(text: str, max_tokens: int) -> str:
 
 
 def compress_messages(messages: list[dict], budget_tokens: int,
-                      keep_recent: int = 2) -> tuple[list[dict], dict]:
+                      keep_recent: int = 2, drawer_store=None) -> tuple[list[dict], dict]:
     """Comprime a conversa para caber em budget_tokens (estimativa).
 
     Mensagens recentes (ultimas `keep_recent`) ficam intactas sempre que o
     orcamento permite; as antigas sao comprimidas. Devolve (mensagens, stats)
     com antes/depois e a economia percentual estimada.
+
+    Com `drawer_store` (gavetas neurais do Roach), o original de cada
+    mensagem comprimida e' guardado compactado localmente e a versao curta
+    ganha a referencia `gaveta:<id>` — o texto completo volta sob demanda
+    (DRAWER open), em vez de se perder no corte.
     """
     msgs = [dict(m) for m in messages]
     before = total_tokens(msgs)
@@ -173,7 +178,17 @@ def compress_messages(messages: list[dict], budget_tokens: int,
     task = classify_task(last_user_text)
     stats = {"before": before, "after": before, "saved_pct": 0.0,
              "compressed": 0, "subject": "", "task": task,
-             "pilot": False, "vetoed": False}
+             "pilot": False, "vetoed": False, "drawers": []}
+
+    def _with_drawer(orig: str, new: str) -> str:
+        if drawer_store is None or new == orig:
+            return new
+        try:
+            meta = drawer_store.put(orig)
+        except Exception:
+            return new  # gaveta e' bonus: nunca quebra a compressao
+        stats["drawers"].append(meta["id"])
+        return new + f"\n[gaveta-neural: {meta['id']}]"
     if before <= budget_tokens or not msgs:
         return msgs, stats
     # Veto do piloto: tarefa de risco literal nao e comprimida jamais.
@@ -196,6 +211,7 @@ def compress_messages(messages: list[dict], budget_tokens: int,
             content = str(msgs[i].get("content", ""))
             new = _compress_text(content, per)
             if new != content:
+                new = _with_drawer(content, new)
                 msgs[i] = {**msgs[i], "content": new}
                 stats["compressed"] += 1
     if total_tokens(msgs) > budget_tokens:
@@ -205,6 +221,7 @@ def compress_messages(messages: list[dict], budget_tokens: int,
             content = str(msgs[i].get("content", ""))
             new = _compress_text(content, per)
             if new != content:
+                new = _with_drawer(content, new)
                 msgs[i] = {**msgs[i], "content": new}
                 stats["compressed"] += 1
     digest = subject_digest(msgs)

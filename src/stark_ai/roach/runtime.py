@@ -108,6 +108,10 @@ class RoachRuntime:
         """CyberCoder Enterprise: analisa logs do proprio cliente e recomenda contencao (ver sentinel.py)."""
         return self._call(P.SENTINEL, payload)
 
+    def drawer(self, payload: dict) -> dict:
+        """Gavetas neurais do Roach: put/open/search/list/stats (ver drawers.py)."""
+        return self._call(P.DRAWER, payload)
+
     def guardian_audit(self, path: str, apply_fixes: bool = False) -> dict:
         """Roach Guardian: audita codigo a procura de falhas de seguranca.
 

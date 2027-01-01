@@ -42,6 +42,9 @@ QWEN3_30B_A3B = ModelSpec("qwen3-30b-a3b", "Qwen3-30B-A3B-Q4_K_M.gguf",
 CYBERCODER_3B = ModelSpec("cybercoder-3b", "Stark-CyberCoder-3B-cc1v2-Q4_K_M.gguf",
                           "cyberseguranca defensiva EXPERIMENTAL CyberCoder-1 (cc1-v2 ckpt62, principal desde 30/12/2026 por decisao do Augusto): normalizada conceito 9/14 vs base 11/14, v3 16/43 vs 14/43, holdout cyber 7/14 vs 6/14, holdout codigo 17/20 (empate base)",
                           2.4, 8192, "qwen2.5")
+ONOR_1 = ModelSpec("onor-1", "Stark-Onor-1-3B-Q4_K_M.gguf",
+                   "familia Onor (principal em investimento) EXPERIMENTAL onor-1: QLoRA cc1-v2 preparado 414 treino/73 holdout, job-d949286a 104 passos (loss final 0,79), checkpoints 26/52/78/104; gates de conceito/holdout vs cc1-v2 pendentes — sem alegacao de superioridade medida",
+                   2.4, 8192, "qwen2.5")
 CYBERCODER_3B_V7 = ModelSpec("cybercoder-3b-v7", "Stark-CyberCoder-3B-v7-Q4_K_M.gguf",
                              "cyberseguranca defensiva EXPERIMENTAL em testes v7 ckpt12: rubrica antiga conceito 10/14, v3 13/43 vs 17/43; normalizada conceito 8/14 vs base 11/14, v3 14/43, holdout 5/14 vs 6/14",
                              2.4, 8192, "qwen2.5")
@@ -59,7 +62,7 @@ FAST_1_5B = ModelSpec("fast-1.5b", "qwen2.5-1.5b-instruct-q4_k_m.gguf",
 EMBED = ModelSpec("embed", "nomic-embed-text-v1.5.Q4_K_M.gguf",
                   "embeddings p/ busca/RAG local", 0.3, 8192, "nomic")
 
-REGISTRY: dict[str, ModelSpec] = {m.id: m for m in (CODER_7B, GENERAL_4B, QWEN3_1_7B, CYBERCODER_3B, CYBERCODER_3B_V7, STARK_CODER_V8, STARK_D2D_1, STARK_D2D_MOBILE_1, QWEN3_30B_A3B, FAST_1_5B, EMBED)}
+REGISTRY: dict[str, ModelSpec] = {m.id: m for m in (CODER_7B, GENERAL_4B, QWEN3_1_7B, CYBERCODER_3B, CYBERCODER_3B_V7, ONOR_1, STARK_CODER_V8, STARK_D2D_1, STARK_D2D_MOBILE_1, QWEN3_30B_A3B, FAST_1_5B, EMBED)}
 
 # Speculative decoding: draft 1.5B (mesmo vocab Qwen2.5) acelera o Coder-7B.
 DRAFT_FOR: dict[str, str] = {"coder-7b": "fast-1.5b"}

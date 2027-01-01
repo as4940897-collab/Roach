@@ -244,6 +244,10 @@ class RoachClient:
         """CyberCoder Enterprise (admin): analyze/list_incidents/get_incident/set_status sobre logs do cliente."""
         return self._call("SENTINEL", payload)
 
+    def drawer(self, payload: dict) -> dict:
+        """Gavetas neurais do Roach (admin): put/open/search/list/stats — compactado local, abre sob demanda."""
+        return self._call("DRAWER", payload)
+
     def guardian_audit(self, path: str, apply_fixes: bool = False) -> dict:
         """Roach Guardian: audita codigo (arquivo/pasta) por falhas de seguranca.
 
